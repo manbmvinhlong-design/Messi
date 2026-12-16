@@ -1,0 +1,1107 @@
+-- AzureMessiFixed.lua — mobile compact panel, dynamic Messi/Ronaldo scan,
+-- safe __namecall hook (table.pack before pcall), LoadAnimation + remote capture.
+
+print("[8cord] AzureMessiFixed start")
+
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
+local SoundService      = game:GetService("SoundService")
+local Debris            = game:GetService("Debris")
+
+local plr = Players.LocalPlayer
+local rep = ReplicatedStorage
+
+local function log(m)
+    print("[8cord] " .. tostring(m))
+end
+
+-- 1. Clear leftover spoof attributes/values from older scripts
+do
+    local badKeys = {
+        "dev", "developer", "admin", "isdev", "isadmin",
+        "owner", "isowner", "styleowner", "style_owner", "creator", "staff",
+    }
+    local targets = { plr }
+    if plr.Character then table.insert(targets, plr.Character) end
+    for _, obj in ipairs(targets) do
+        for _, k in ipairs(badKeys) do
+            pcall(function() obj:SetAttribute(k, nil) end)
+        end
+        local okC, children = pcall(function() return obj:GetChildren() end)
+        if okC and children then
+            for _, ch in ipairs(children) do
+                if ch:IsA("BoolValue") or ch:IsA("StringValue") then
+                    local ln = string.lower(ch.Name)
+                    if ln == "dev" or ln == "admin" or ln == "owner" or ln == "styleowner" then
+                        pcall(function()
+                            if ch:IsA("BoolValue") then
+                                ch.Value = false
+                            else
+                                ch.Value = ""
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- 2. GUI (compact, fits mobile landscape and portrait)
+local pg = plr:FindFirstChild("PlayerGui")
+if not pg then
+    local ok, res = pcall(function() return plr:WaitForChild("PlayerGui", 8) end)
+    pg = ok and res or nil
+end
+if not pg then
+    warn("[8cord] no PlayerGui")
+    return
+end
+
+for _, oldName in ipairs({"AzureMessiGUI", "MessiInjectGUI", "SkillFixGUI", "SafeSnifferGUI", "MobileMRGUI"}) do
+    local old = pg:FindFirstChild(oldName)
+    if old then old:Destroy() end
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AzureMessiFixedGUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 2147483647
+gui.Parent = pg
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.new(0, 252, 0, 308)
+panel.Position = UDim2.new(0, 6, 0, 36)
+panel.BackgroundColor3 = Color3.fromRGB(12, 14, 24)
+panel.BackgroundTransparency = 0.08
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Parent = gui
+
+local pCorner = Instance.new("UICorner")
+pCorner.CornerRadius = UDim.new(0, 12)
+pCorner.Parent = panel
+
+local pStroke = Instance.new("UIStroke")
+pStroke.Color = Color3.fromRGB(255, 120, 190)
+pStroke.Thickness = 1.5
+pStroke.Parent = panel
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 24)
+title.Position = UDim2.new(0, 0, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "8cord • Azure Messi / Ronaldo"
+title.TextColor3 = Color3.fromRGB(255, 190, 230)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 12
+title.Parent = panel
+
+local dragging, dragStart, startPanel = false, nil, nil
+title.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = inp.Position
+        startPanel = panel.Position
+    end
+end)
+title.InputChanged:Connect(function(inp)
+    if dragging and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseMovement) then
+        local d = inp.Position - dragStart
+        panel.Position = startPanel + UDim2.new(0, d.X, 0, d.Y)
+    end
+end)
+title.InputEnded:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -12, 1, -64)
+scroll.Position = UDim2.new(0, 6, 0, 26)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 4
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.ScrollBarImageColor3 = Color3.fromRGB(200, 140, 255)
+scroll.Parent = panel
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -12, 0, 36)
+statusLabel.Position = UDim2.new(0, 6, 1, -36)
+statusLabel.BackgroundColor3 = Color3.fromRGB(18, 22, 38)
+statusLabel.BackgroundTransparency = 0.15
+statusLabel.TextColor3 = Color3.fromRGB(200, 220, 255)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 9
+statusLabel.TextWrapped = true
+statusLabel.Text = "scanning resources..."
+statusLabel.Parent = panel
+local sCorner = Instance.new("UICorner")
+sCorner.CornerRadius = UDim.new(0, 6)
+sCorner.Parent = statusLabel
+
+local btnIndex = 0
+local function makeBtn(text, bg, fg, fn)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -4, 0, 25)
+    b.Position = UDim2.new(0, 2, 0, btnIndex * 28)
+    b.BackgroundColor3 = bg
+    b.TextColor3 = fg
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 10
+    b.TextWrapped = true
+    b.Text = text
+    b.Active = true
+    b.Parent = scroll
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = b
+    local s = Instance.new("UIStroke")
+    s.Color = fg
+    s.Thickness = 1
+    s.Parent = b
+    b.MouseButton1Click:Connect(function()
+        local ok, err = pcall(fn)
+        if not ok then log("btn err: " .. tostring(err)) end
+    end)
+    btnIndex = btnIndex + 1
+    return b
+end
+
+-- 3. Safe helpers and state
+local function pathOf(inst)
+    local parts = {}
+    local node = inst
+    local depth = 0
+    while node and depth < 8 do
+        depth = depth + 1
+        table.insert(parts, 1, tostring(node.Name))
+        node = node.Parent
+    end
+    return table.concat(parts, ".")
+end
+
+local KNOWN_STYLES = {
+    messi = true, ronaldo = true, cristiano = true, cristianoronaldo = true,
+    isagi = true, nelisagi = true, nel_isagi = true, isagirebirth = true,
+    kaiser = true, magnus = true, rin = true, nagi = true,
+    kunigami = true, shidou = true, bachira = true, chigiri = true,
+    reo = true, barou = true, lorenzo = true, snuffy = true,
+    oliver = true, yukimiya = true, karasu = true, otoya = true,
+    nagi = true, reo = true,
+}
+
+local META_WORDS = {
+    equip = true, style = true, use = true, kick = true,
+    shoot = true, shot = true, skill = true, action = true,
+    flow = true, awaken = true, awk = true, dribble = true,
+    intercept = true, bicycle = true, goat = true, ball = true,
+    true = true, false = true, kickball = true, tackle = true,
+    pass = true, sprint = true, jump = true,
+}
+
+local function isStyleName(s)
+    if type(s) ~= "string" then return false end
+    local l = string.lower(s)
+    if KNOWN_STYLES[l] then return true end
+    for k in pairs(KNOWN_STYLES) do
+        if l == k or string.find(l, k, 1, true) then return true end
+    end
+    return false
+end
+
+local function hasStyleArg(args)
+    for i = 1, args.n do
+        local v = args[i]
+        if type(v) == "string" and isStyleName(v) then
+            return true
+        elseif type(v) == "table" then
+            for _, tv in pairs(v) do
+                if type(tv) == "string" and isStyleName(tv) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function describeArg(v)
+    local t = typeof(v)
+    if t == "Instance" then
+        return "Instance(" .. v.ClassName .. ":" .. pathOf(v) .. ")"
+    elseif t == "string" then
+        local s = v
+        if #s > 50 then s = string.sub(s, 1, 47) .. "..." end
+        return '"' .. s .. '"'
+    elseif t == "table" then
+        local parts = {}
+        local n = 0
+        for k, val in pairs(v) do
+            n = n + 1
+            if n > 6 then
+                table.insert(parts, "...")
+                break
+            end
+            local vs = tostring(val)
+            if #vs > 24 then vs = string.sub(vs, 1, 21) .. "..." end
+            table.insert(parts, tostring(k) .. "=" .. vs)
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    else
+        return tostring(v)
+    end
+end
+
+-- 4. Style data + dynamic scan
+local styleData = {
+    Messi = { folder = nil, key = "messi", anims = {}, sounds = {}, vfx = nil },
+    Ronaldo = { folder = nil, key = "ronaldo", anims = {}, sounds = {}, vfx = nil },
+}
+
+local capturedAnims = {}
+local recentPayloads = {}
+local lastKickPayload = nil
+local captureMode = false
+local captureWindowUntil = 0
+local vfxWindowUntil = 0
+local lastVfxNames = {}
+local packetsMod = nil
+local packetsOk = false
+local activeTrack = nil
+local cooldowns = {}
+local overrideActive = false
+local activeOverrideKey = nil
+local savedSlots = {}
+
+local refreshStatus
+
+local function addCapturedAnim(name, id, path)
+    for _, a in ipairs(capturedAnims) do
+        if a.id == id then return end
+    end
+    table.insert(capturedAnims, { name = tostring(name), id = id, path = tostring(path) })
+    if #capturedAnims > 60 then table.remove(capturedAnims, 1) end
+end
+
+local function gatherFolder(folder)
+    local anims = {}
+    local sounds = {}
+    if not folder then return anims, sounds end
+    local ok, desc = pcall(function() return folder:GetDescendants() end)
+    if not ok or not desc then return anims, sounds end
+    for _, d in ipairs(desc) do
+        if d:IsA("Animation") and type(d.AnimationId) == "string" and d.AnimationId ~= "" then
+            table.insert(anims, {
+                obj = d,
+                name = string.lower(tostring(d.Name)),
+                id = d.AnimationId,
+                path = pathOf(d),
+            })
+        elseif d:IsA("StringValue") and type(d.Value) == "string" and string.find(d.Value, "rbxassetid://", 1, true) then
+            local a = Instance.new("Animation")
+            a.AnimationId = d.Value
+            a.Name = d.Name
+            table.insert(anims, {
+                obj = a,
+                name = string.lower(tostring(d.Name)),
+                id = d.Value,
+                path = pathOf(d),
+            })
+        elseif d:IsA("Sound") and type(d.SoundId) == "string" and d.SoundId ~= "" then
+            table.insert(sounds, d)
+        end
+    end
+    return anims, sounds
+end
+
+local function findStyleFolderIn(root, depth, maxDepth)
+    if not root then return nil end
+    local ok, children = pcall(function() return root:GetChildren() end)
+    if not ok or not children then return nil end
+    for _, ch in ipairs(children) do
+        local ln = string.lower(tostring(ch.Name))
+        if string.find(ln, "messi", 1, true) or string.find(ln, "lionel", 1, true) then
+            if ch:IsA("Folder") or ch:IsA("Model") or ch:IsA("Configuration") then
+                return ch, "Messi", tostring(ch.Name)
+            end
+        elseif string.find(ln, "ronaldo", 1, true) or string.find(ln, "cristiano", 1, true) or string.find(ln, "cr7", 1, true) then
+            if ch:IsA("Folder") or ch:IsA("Model") or ch:IsA("Configuration") then
+                return ch, "Ronaldo", tostring(ch.Name)
+            end
+        end
+    end
+    if depth < maxDepth then
+        for _, ch in ipairs(children) do
+            if ch:IsA("Folder") or ch:IsA("Model") or ch:IsA("Configuration") then
+                local f, which, key = findStyleFolderIn(ch, depth + 1, maxDepth)
+                if f then return f, which, key end
+            end
+        end
+    end
+    return nil
+end
+
+local function scanStyles()
+    local res = rep:FindFirstChild("Resources")
+    if res then
+        local names = {}
+        local okC, children = pcall(function() return res:GetChildren() end)
+        if okC and children then
+            for i = 1, math.min(#children, 60) do
+                table.insert(names, children[i].Name)
+            end
+        end
+        log("Resources children(" .. #names .. "): " .. table.concat(names, ", "))
+    else
+        log("no Resources folder")
+    end
+
+    styleData.Messi = { folder = nil, key = "messi", anims = {}, sounds = {}, vfx = nil }
+    styleData.Ronaldo = { folder = nil, key = "ronaldo", anims = {}, sounds = {}, vfx = nil }
+
+    for _, which in ipairs({"Messi", "Ronaldo"}) do
+        local folder = nil
+        local key = (which == "Messi") and "messi" or "ronaldo"
+        if res then
+            local f, w, k = findStyleFolderIn(res, 0, 2)
+            if f and w == which then
+                folder = f
+                key = k
+            end
+        end
+        if not folder then
+            local f, w, k = findStyleFolderIn(rep, 0, 1)
+            if f and w == which then
+                folder = f
+                key = k
+            end
+        end
+        styleData[which].folder = folder
+        styleData[which].key = key
+        if folder then
+            local anims, sounds = gatherFolder(folder)
+            styleData[which].anims = anims
+            styleData[which].sounds = sounds
+            log(which .. " folder=" .. pathOf(folder) .. " key='" .. key .. "' anims=" .. #anims .. " sounds=" .. #sounds)
+            for i = 1, math.min(#anims, 15) do
+                local a = anims[i]
+                log("  " .. which .. " ANIM #" .. i .. " " .. a.name .. " id=" .. a.id .. " path=" .. a.path)
+            end
+        else
+            log(which .. " folder not found in Resources/RepStorage")
+        end
+    end
+
+    -- Find VFX ModuleScripts with messi/ronaldo + vfx in name (safe require only these)
+    for _, which in ipairs({"Messi", "Ronaldo"}) do
+        local target = string.lower(which)
+        local foundVfx = nil
+        local ok, desc = pcall(function() return rep:GetDescendants() end)
+        if ok and desc then
+            for _, d in ipairs(desc) do
+                if d:IsA("ModuleScript") then
+                    local ln = string.lower(tostring(d.Name))
+                    local lp = string.lower(pathOf(d))
+                    if (string.find(ln, target, 1, true) and string.find(ln, "vfx", 1, true))
+                       or (string.find(lp, target, 1, true) and string.find(ln, "vfx", 1, true)) then
+                        local okReq, mod = pcall(require, d)
+                        if okReq and mod ~= nil then
+                            foundVfx = mod
+                            log(which .. " VFX module loaded: " .. pathOf(d))
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        styleData[which].vfx = foundVfx
+    end
+
+    -- Fallback: check ReplicatedStorage descendants for animations with messi/ronaldo in path (outside Resources)
+    for _, which in ipairs({"Messi", "Ronaldo"}) do
+        if #styleData[which].anims == 0 then
+            local target = string.lower(which)
+            local ok, desc = pcall(function() return rep:GetDescendants() end)
+            if ok and desc then
+                local count = 0
+                for _, d in ipairs(desc) do
+                    count = count + 1
+                    if count % 400 == 0 then task.wait() end
+                    if d:IsA("Animation") and type(d.AnimationId) == "string" and d.AnimationId ~= "" then
+                        local lp = string.lower(pathOf(d))
+                        if string.find(lp, target, 1, true) then
+                            table.insert(styleData[which].anims, {
+                                obj = d,
+                                name = string.lower(tostring(d.Name)),
+                                id = d.AnimationId,
+                                path = pathOf(d),
+                            })
+                        end
+                    end
+                end
+                if #styleData[which].anims > 0 then
+                    log(which .. " fallback found anims in RepStorage: " .. #styleData[which].anims)
+                end
+            end
+        end
+    end
+
+    -- Check packets module once
+    if not packetsOk then
+        local p = rep:FindFirstChild("packets")
+        if p then
+            local ok, mod = pcall(require, p)
+            if ok and type(mod) == "table" then
+                packetsMod = mod
+                packetsOk = true
+                log("packets module loaded")
+            end
+        end
+    end
+
+    if refreshStatus then refreshStatus() end
+end
+
+local function findAnimFor(which, keywords)
+    local data = styleData[which]
+    if data then
+        for _, kw in ipairs(keywords) do
+            local lkw = string.lower(kw)
+            for _, a in ipairs(data.anims) do
+                if string.find(a.name, lkw, 1, true) or string.find(string.lower(a.path), lkw, 1, true) then
+                    return a.obj
+                end
+            end
+        end
+    end
+    -- Check capturedAnims from runtime
+    for _, kw in ipairs(keywords) do
+        local lkw = string.lower(kw)
+        for _, a in ipairs(capturedAnims) do
+            if string.find(string.lower(a.name), lkw, 1, true) or string.find(string.lower(a.path), lkw, 1, true) then
+                local inst = Instance.new("Animation")
+                inst.AnimationId = a.id
+                inst.Name = a.name
+                return inst
+            end
+        end
+    end
+    -- Check capturedAnims matching style name
+    local lwhich = string.lower(which)
+    for _, a in ipairs(capturedAnims) do
+        if string.find(string.lower(a.path), lwhich, 1, true) or string.find(string.lower(a.name), lwhich, 1, true) then
+            local inst = Instance.new("Animation")
+            inst.AnimationId = a.id
+            inst.Name = a.name
+            return inst
+        end
+    end
+    if data and #data.anims > 0 then
+        return data.anims[1].obj
+    end
+    return nil
+end
+
+-- 5. Playback and skills
+local function stopTrack()
+    if activeTrack then
+        pcall(function() activeTrack:Stop(0.05) end)
+        activeTrack = nil
+    end
+end
+
+local function playAnimObj(anim)
+    if not anim then return nil end
+    local c = plr.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    if not h then return nil end
+    stopTrack()
+    local t = nil
+    local ok, res = pcall(function() return h:LoadAnimation(anim) end)
+    if ok and res then
+        t = res
+    else
+        local animator = h:FindFirstChildOfClass("Animator")
+        if animator then
+            local ok2, res2 = pcall(function() return animator:LoadAnimation(anim) end)
+            if ok2 and res2 then t = res2 end
+        end
+    end
+    if not t then return nil end
+    pcall(function() t.Priority = Enum.AnimationPriority.Action4 end)
+    pcall(function() t:Play(0.1) end)
+    activeTrack = t
+    return t
+end
+
+local function playSoundFor(which, keywords)
+    local data = styleData[which]
+    if not data or #data.sounds == 0 then return end
+    local c = plr.Character
+    local hrp = c and c:FindFirstChild("HumanoidRootPart")
+    for _, kw in ipairs(keywords) do
+        local lkw = string.lower(kw)
+        for _, snd in ipairs(data.sounds) do
+            if string.find(string.lower(tostring(snd.Name)), lkw, 1, true) then
+                pcall(function()
+                    local s = snd:Clone()
+                    s.Parent = hrp or SoundService
+                    s.Volume = 2
+                    s:Play()
+                    Debris:AddItem(s, 4)
+                end)
+                return
+            end
+        end
+    end
+end
+
+local function callVfxFor(which, keywords, char)
+    local data = styleData[which]
+    local vfx = data and data.vfx
+    if not vfx or typeof(vfx) ~= "table" then return end
+    for fnName, fn in pairs(vfx) do
+        if type(fn) == "function" then
+            local lfn = string.lower(tostring(fnName))
+            for _, kw in ipairs(keywords) do
+                if string.find(lfn, string.lower(kw), 1, true) then
+                    local ok = pcall(function() fn(char) end)
+                    if not ok then pcall(function() fn(char, true) end) end
+                end
+            end
+        end
+    end
+end
+
+local function checkCd(name, sec)
+    local now = os.clock()
+    if cooldowns[name] and now - cooldowns[name] < sec then return false end
+    cooldowns[name] = now
+    return true
+end
+
+local replaying = false
+local function fireRemoteRaw(remote, method, argsList, count)
+    replaying = true
+    local ok, res
+    if method == "FireServer" or (remote.ClassName == "RemoteEvent") then
+        ok, res = pcall(function() remote:FireServer(table.unpack(argsList, 1, count)) end)
+    else
+        ok, res = pcall(function() return remote:InvokeServer(table.unpack(argsList, 1, count)) end)
+    end
+    replaying = false
+    return ok, res
+end
+
+local function substituteValue(v, targetKey, remotePath)
+    if type(v) == "string" then
+        local lv = string.lower(v)
+        if isStyleName(v) or (string.find(string.lower(remotePath), "equip", 1, true) and not META_WORDS[lv])
+           or (string.find(string.lower(remotePath), "style", 1, true) and not META_WORDS[lv]) then
+            return targetKey
+        end
+        return v
+    elseif type(v) == "table" then
+        local out = {}
+        for k, val in pairs(v) do
+            out[k] = substituteValue(val, targetKey, remotePath)
+        end
+        return out
+    else
+        return v
+    end
+end
+
+local function fireKick(which, power, dir)
+    local targetKey = styleData[which] and styleData[which].key or string.lower(which)
+    if packetsOk and packetsMod and packetsMod.use and packetsMod.use.send then
+        replaying = true
+        pcall(function() packetsMod.use.send({"kick", power or 100, false, dir}) end)
+        replaying = false
+        return true
+    end
+    if lastKickPayload then
+        local count = lastKickPayload.args.n
+        local newArgs = {}
+        for i = 1, count do
+            local v = lastKickPayload.args[i]
+            if typeof(v) == "Vector3" then
+                newArgs[i] = dir
+            elseif type(v) == "number" and v == 100 then
+                newArgs[i] = power or 100
+            else
+                newArgs[i] = substituteValue(v, targetKey, lastKickPayload.path)
+            end
+        end
+        local ok, res = fireRemoteRaw(lastKickPayload.remote, lastKickPayload.method, newArgs, count)
+        log("KICK_REPLAY ok=" .. tostring(ok) .. " res=" .. tostring(res))
+        return ok
+    end
+    log("no kick remote yet — dùng 1 chiêu thật trước hoặc bật CAPTURE")
+    return false
+end
+
+local function dashKick(which, dist, height, power, delay)
+    task.delay(delay or 0, function()
+        local c = plr.Character
+        local r = c and c:FindFirstChild("HumanoidRootPart")
+        if not r then return end
+        local orig = r.CFrame
+        local look = orig.LookVector
+        if dist and dist > 0 then
+            local dp = r.Position + look * dist
+            pcall(function() r:SetNetworkOwner(plr) end)
+            r.CFrame = CFrame.new(dp, dp + look)
+            RunService.Heartbeat:Wait()
+        end
+        local dir = (look + Vector3.new(0, height or 0.3, 0)).Unit
+        fireKick(which, power or 100, dir)
+        task.wait(0.05)
+        if dist and dist > 0 and r and r.Parent then
+            pcall(function() r.CFrame = orig end)
+        end
+    end)
+end
+
+local function playSkill(which, kind)
+    local c = plr.Character
+    if not c then log("no character"); return end
+
+    if kind == "flow" then
+        if not checkCd("flow", 8) then return end
+        playAnimObj(findAnimFor(which, {"flow", "mflow"}))
+        playSoundFor(which, {"flow", "theme", "normal"})
+        callVfxFor(which, {"flow"}, c)
+        pcall(function() c:SetAttribute("FlowActive", true) end)
+        task.delay(8, function()
+            local ch = plr.Character
+            if ch and ch.Parent then pcall(function() ch:SetAttribute("FlowActive", false) end) end
+        end)
+        log(which .. " FLOW")
+    elseif kind == "shoot" then
+        if not checkCd("shoot", 1.2) then return end
+        playAnimObj(findAnimFor(which, {"riptide", "shoot", "shot", "kick"}))
+        playSoundFor(which, {"riptide", "shoot", "shot"})
+        callVfxFor(which, {"shoot", "riptide", "shot"}, c)
+        dashKick(which, 20, 0.3, 100, 0.1)
+        log(which .. " SHOOT")
+    elseif kind == "dribble" then
+        if not checkCd("dribble", 4) then return end
+        playAnimObj(findAnimFor(which, {"dribble", "superstar"}))
+        playSoundFor(which, {"superstar", "dribble"})
+        callVfxFor(which, {"dribble"}, c)
+        log(which .. " DRIBBLE")
+    elseif kind == "intercept" then
+        if not checkCd("intercept", 6) then return end
+        playAnimObj(findAnimFor(which, {"interceptshot", "intercept", "trapshot"}))
+        playSoundFor(which, {"trapshot", "intercept"})
+        callVfxFor(which, {"intercept", "trapshot", "shoot"}, c)
+        dashKick(which, 20, 0.3, 100, 0.25)
+        log(which .. " INTERCEPT")
+    elseif kind == "awaken" then
+        if not checkCd("awaken", 10) then return end
+        playAnimObj(findAnimFor(which, {"newawk", "awaken", "awk"}))
+        playSoundFor(which, {"awk", "awaken"})
+        callVfxFor(which, {"awk", "awaken"}, c)
+        log(which .. " AWAKEN")
+    elseif kind == "bicycle" then
+        if not checkCd("bicycle", 1.5) then return end
+        playAnimObj(findAnimFor(which, {"bicycle", "bicyclekick", "overhead"}))
+        playSoundFor(which, {"bicycle"})
+        callVfxFor(which, {"bicycle", "kick"}, c)
+        dashKick(which, 39, 0.27, 100, 0.3)
+        log(which .. " BICYCLE")
+    elseif kind == "goat" then
+        if not checkCd("goat", 15) then return end
+        playAnimObj(findAnimFor(which, {"goat", "ittooeasy"}))
+        playSoundFor(which, {"goat"})
+        callVfxFor(which, {"goat", "ittooeasy"}, c)
+        dashKick(which, 30, 0.5, 100, 0.35)
+        log(which .. " GOAT")
+    end
+end
+
+-- 6. Style override (only exact safe slots + GetAttribute hook)
+local EXACT_SLOTS = {
+    style = true, currentstyle = true, equippedstyle = true,
+    activestyle = true, stylename = true, selectedstyle = true,
+    charstyle = true, characterstyle = true,
+}
+
+local function isStyleSlotKey(k)
+    if type(k) ~= "string" then return false end
+    return EXACT_SLOTS[string.lower(k)] == true
+end
+
+local function applyOverride(which)
+    local targetKey = styleData[which] and styleData[which].key or string.lower(which)
+    activeOverrideKey = targetKey
+    overrideActive = true
+    savedSlots = {}
+    local targets = { plr }
+    if plr.Character then
+        table.insert(targets, plr.Character)
+        local st = plr.Character:FindFirstChild("state")
+        if st then table.insert(targets, st) end
+    end
+    local count = 0
+    for _, obj in ipairs(targets) do
+        local okA, attrs = pcall(function() return obj:GetAttributes() end)
+        if okA and attrs then
+            for k, v in pairs(attrs) do
+                if isStyleSlotKey(k) and type(v) == "string" then
+                    table.insert(savedSlots, { kind = "attr", obj = obj, key = k, old = v })
+                    pcall(function() obj:SetAttribute(k, targetKey) end)
+                    count = count + 1
+                end
+            end
+        end
+        local okC, children = pcall(function() return obj:GetChildren() end)
+        if okC and children then
+            for _, ch in ipairs(children) do
+                if ch:IsA("StringValue") and isStyleSlotKey(ch.Name) then
+                    table.insert(savedSlots, { kind = "val", obj = ch, old = ch.Value })
+                    pcall(function() ch.Value = targetKey end)
+                    count = count + 1
+                end
+            end
+        end
+    end
+    log("override " .. which .. " key='" .. targetKey .. "' slots=" .. count)
+    if refreshStatus then refreshStatus() end
+end
+
+local function restoreOverride()
+    if not overrideActive then return end
+    for i = #savedSlots, 1, -1 do
+        local s = savedSlots[i]
+        if s then
+            if s.kind == "attr" then
+                pcall(function() s.obj:SetAttribute(s.key, s.old) end)
+            elseif s.kind == "val" then
+                pcall(function() s.obj.Value = s.old end)
+            end
+        end
+    end
+    savedSlots = {}
+    overrideActive = false
+    activeOverrideKey = nil
+    log("override restored")
+    if refreshStatus then refreshStatus() end
+end
+
+-- 7. Hook __namecall with safe table.pack before pcall
+local inHook = false
+local hookInstalled = false
+
+local function installHook()
+    if hookInstalled then return end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+        log("no hookmetamethod — capture disabled")
+        return
+    end
+    hookInstalled = true
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local args = table.pack(...)
+        if inHook then
+            return oldNamecall(self, table.unpack(args, 1, args.n))
+        end
+
+        local method = getnamecallmethod()
+
+        if overrideActive and activeOverrideKey and method == "GetAttribute"
+           and type(args[1]) == "string" and isStyleSlotKey(args[1]) then
+            return activeOverrideKey
+        end
+
+        if not replaying then
+            inHook = true
+            local ok, err = pcall(function()
+                if method == "LoadAnimation" then
+                    local anim = args[1]
+                    if typeof(anim) == "Instance" and anim.ClassName == "Animation" then
+                        local id = anim.AnimationId
+                        local nm = anim.Name
+                        if type(id) == "string" and id ~= "" then
+                            if captureMode or os.clock() <= captureWindowUntil then
+                                local p = pathOf(anim)
+                                log("ANIM_CAP " .. tostring(nm) .. " id=" .. id .. " path=" .. p)
+                                addCapturedAnim(nm, id, p)
+                            end
+                        end
+                    end
+                elseif method == "FireServer" or method == "InvokeServer" then
+                    local cls = self.ClassName
+                    if cls == "RemoteEvent" or cls == "RemoteFunction" then
+                        local nm = string.lower(tostring(self.Name))
+                        local p = pathOf(self)
+                        local lp = string.lower(p)
+                        local skillish = string.find(nm, "skill", 1, true)
+                            or string.find(nm, "shot", 1, true)
+                            or string.find(nm, "shoot", 1, true)
+                            or string.find(nm, "kick", 1, true)
+                            or string.find(nm, "action", 1, true)
+                            or string.find(nm, "use", 1, true)
+                            or string.find(nm, "equip", 1, true)
+                            or string.find(nm, "style", 1, true)
+                            or string.find(nm, "awaken", 1, true)
+                            or string.find(nm, "flow", 1, true)
+                            or string.find(lp, "skill", 1, true)
+                            or string.find(lp, "shot", 1, true)
+                            or string.find(lp, "equip", 1, true)
+                            or string.find(lp, "style", 1, true)
+                            or hasStyleArg(args)
+                        if captureMode or skillish then
+                            captureWindowUntil = os.clock() + 0.8
+                            vfxWindowUntil = os.clock() + 1.5
+                            local parts = {}
+                            for i = 1, math.min(args.n, 6) do
+                                table.insert(parts, "[" .. i .. "]=" .. describeArg(args[i]))
+                            end
+                            log("REMOTE_CAP " .. method .. " " .. p .. " " .. table.concat(parts, " "))
+                            local entry = {
+                                remote = self,
+                                method = method,
+                                args = args,
+                                time = os.clock(),
+                                path = p,
+                            }
+                            table.insert(recentPayloads, entry)
+                            while #recentPayloads > 30 do
+                                table.remove(recentPayloads, 1)
+                            end
+                            if string.find(nm, "kick", 1, true) or string.find(nm, "shot", 1, true)
+                               or string.find(nm, "shoot", 1, true) then
+                                lastKickPayload = entry
+                            end
+                        end
+                    end
+                end
+            end)
+            inHook = false
+            if not ok then
+                log("hook err: " .. tostring(err))
+            end
+        end
+
+        return oldNamecall(self, table.unpack(args, 1, args.n))
+    end)
+    log("hook installed")
+end
+
+-- Capture VFX spawned during skill window
+local vfxConn = workspace.DescendantAdded:Connect(function(d)
+    if os.clock() > vfxWindowUntil then return end
+    local cls = d.ClassName
+    if cls == "Part" or cls == "MeshPart" or cls == "Model" or cls == "Beam"
+       or cls == "Trail" or cls == "ParticleEmitter" or cls == "Highlight" then
+        local p = pathOf(d)
+        if #lastVfxNames < 20 then
+            table.insert(lastVfxNames, cls .. ":" .. p)
+            log("VFX_CAP " .. cls .. " " .. p)
+        end
+    end
+end)
+
+-- 8. Replay captured remote as Messi/Ronaldo
+local function replayAs(which)
+    if #recentPayloads == 0 then
+        log("chưa capture remote nào — bấm CAPTURE ON rồi dùng 1 chiêu thật trong game")
+        return
+    end
+    local now = os.clock()
+    local selected = {}
+    for i = #recentPayloads, 1, -1 do
+        local p = recentPayloads[i]
+        if now - p.time <= 2.0 then
+            table.insert(selected, 1, p)
+        end
+    end
+    if #selected == 0 then
+        local startIdx = math.max(1, #recentPayloads - 2)
+        for i = startIdx, #recentPayloads do
+            table.insert(selected, recentPayloads[i])
+        end
+    end
+
+    local targetKey = styleData[which] and styleData[which].key or string.lower(which)
+    log("replay " .. which .. " targetKey='" .. targetKey .. "' payloads=" .. #selected)
+    for _, p in ipairs(selected) do
+        local count = p.args.n
+        local newArgs = {}
+        local changed = false
+        for i = 1, count do
+            local v = p.args[i]
+            if type(v) == "string" then
+                local lv = string.lower(v)
+                if isStyleName(v) or (string.find(string.lower(p.path), "equip", 1, true) and not META_WORDS[lv])
+                   or (string.find(string.lower(p.path), "style", 1, true) and not META_WORDS[lv]) then
+                    newArgs[i] = targetKey
+                    changed = true
+                else
+                    newArgs[i] = v
+                end
+            elseif type(v) == "table" then
+                newArgs[i] = substituteValue(v, targetKey, p.path)
+                changed = true
+            else
+                newArgs[i] = v
+            end
+        end
+        local ok, res = fireRemoteRaw(p.remote, p.method, newArgs, count)
+        log("REPLAY " .. p.remote.Name .. " changed=" .. tostring(changed) .. " ok=" .. tostring(ok) .. " res=" .. tostring(res))
+        task.wait(0.05)
+    end
+    playSkill(which, "shoot")
+end
+
+-- 9. GUI buttons
+local targetStyle = "Messi"
+
+makeBtn("SCAN MESSI / RONALDO", Color3.fromRGB(30, 35, 60), Color3.fromRGB(180, 220, 255), function()
+    task.spawn(scanStyles)
+end)
+
+makeBtn("TARGET: MESSI", Color3.fromRGB(40, 25, 60), Color3.fromRGB(230, 180, 255), function()
+    targetStyle = (targetStyle == "Messi") and "Ronaldo" or "Messi"
+    log("target -> " .. targetStyle)
+    if refreshStatus then refreshStatus() end
+end)
+
+makeBtn("MESSI FLOW", Color3.fromRGB(20, 50, 80), Color3.fromRGB(160, 230, 255), function()
+    playSkill("Messi", "flow")
+end)
+
+makeBtn("MESSI SHOOT", Color3.fromRGB(20, 50, 80), Color3.fromRGB(160, 230, 255), function()
+    playSkill("Messi", "shoot")
+end)
+
+makeBtn("MESSI DRIBBLE", Color3.fromRGB(20, 50, 80), Color3.fromRGB(160, 230, 255), function()
+    playSkill("Messi", "dribble")
+end)
+
+makeBtn("MESSI INTERCEPT", Color3.fromRGB(20, 50, 80), Color3.fromRGB(160, 230, 255), function()
+    playSkill("Messi", "intercept")
+end)
+
+makeBtn("RONALDO AWAKEN", Color3.fromRGB(80, 40, 20), Color3.fromRGB(255, 210, 160), function()
+    playSkill("Ronaldo", "awaken")
+end)
+
+makeBtn("RONALDO BICYCLE", Color3.fromRGB(80, 40, 20), Color3.fromRGB(255, 210, 160), function()
+    playSkill("Ronaldo", "bicycle")
+end)
+
+makeBtn("RONALDO GOAT", Color3.fromRGB(80, 40, 20), Color3.fromRGB(255, 210, 160), function()
+    playSkill("Ronaldo", "goat")
+end)
+
+local capBtn
+capBtn = makeBtn("CAPTURE: OFF", Color3.fromRGB(50, 30, 60), Color3.fromRGB(220, 180, 255), function()
+    captureMode = not captureMode
+    if captureMode then installHook() end
+    capBtn.Text = captureMode and "CAPTURE: ON" or "CAPTURE: OFF"
+    log("captureMode=" .. tostring(captureMode))
+end)
+
+makeBtn("REPLAY AS MESSI", Color3.fromRGB(25, 55, 35), Color3.fromRGB(180, 255, 200), function()
+    replayAs("Messi")
+end)
+
+makeBtn("REPLAY AS RONALDO", Color3.fromRGB(25, 55, 35), Color3.fromRGB(180, 255, 200), function()
+    replayAs("Ronaldo")
+end)
+
+makeBtn("PLAY LAST CAPTURED ANIM", Color3.fromRGB(45, 35, 20), Color3.fromRGB(255, 220, 160), function()
+    if #capturedAnims == 0 then
+        log("chưa capture anim nào — bật CAPTURE rồi xem ai dùng chiêu Messi/Ronaldo")
+        return
+    end
+    local last = capturedAnims[#capturedAnims]
+    local a = Instance.new("Animation")
+    a.AnimationId = last.id
+    a.Name = last.name
+    playAnimObj(a)
+    log("played captured anim " .. last.name .. " id=" .. last.id)
+end)
+
+local ovrBtn
+ovrBtn = makeBtn("TEMP OVERRIDE: OFF", Color3.fromRGB(45, 20, 55), Color3.fromRGB(230, 170, 255), function()
+    if overrideActive then
+        restoreOverride()
+        ovrBtn.Text = "TEMP OVERRIDE: OFF"
+    else
+        applyOverride(targetStyle)
+        ovrBtn.Text = "TEMP OVERRIDE: ON (" .. targetStyle .. ")"
+    end
+end)
+
+makeBtn("CYCLE ANIM (TEST)", Color3.fromRGB(25, 30, 50), Color3.fromRGB(180, 220, 255), function()
+    local list = styleData[targetStyle] and styleData[targetStyle].anims or {}
+    if #list == 0 then
+        log("no anims for " .. targetStyle)
+        return
+    end
+    local idx = (math.floor(os.clock() * 10) % #list) + 1
+    local entry = list[idx]
+    playAnimObj(entry.obj)
+    log("cycle " .. targetStyle .. " #" .. idx .. "/" .. #list .. " " .. entry.name .. " id=" .. entry.id)
+end)
+
+makeBtn("STOP + RESET", Color3.fromRGB(60, 20, 20), Color3.fromRGB(255, 160, 160), function()
+    stopTrack()
+    restoreOverride()
+    ovrBtn.Text = "TEMP OVERRIDE: OFF"
+    recentPayloads = {}
+    lastKickPayload = nil
+    log("reset")
+    if refreshStatus then refreshStatus() end
+end)
+
+refreshStatus = function()
+    local mCount = styleData.Messi and #styleData.Messi.anims or 0
+    local rCount = styleData.Ronaldo and #styleData.Ronaldo.anims or 0
+    local mKey = styleData.Messi and styleData.Messi.key or "?"
+    local rKey = styleData.Ronaldo and styleData.Ronaldo.key or "?"
+    statusLabel.Text = string.format(
+        "M:%d(%s) R:%d(%s) cap:%d animCap:%d pkt:%s",
+        mCount, mKey, rCount, rKey, #recentPayloads, #capturedAnims, tostring(packetsOk)
+    )
+end
+
+installHook()
+task.spawn(function()
+    scanStyles()
+    refreshStatus()
+    log("ready — chọn SCAN, bật CAPTURE hoặc bấm skill trực tiếp")
+end)
+
+plr.CharacterAdded:Connect(function()
+    stopTrack()
+    if overrideActive then
+        local prev = activeOverrideKey
+        restoreOverride()
+        if prev then
+            if                     if string.find(prev, "messi", 1, true) then
+                        applyOverride("Messi")
+                    elseif string.find(prev, "ronaldo", 1, true) then
+                        applyOverride("Ronaldo")
+                    end
+                end
+            end
+            refreshStatus()
+        end)
+
+gui.Destroying:Connect(function()
+    stopTrack()
+    restoreOverride()
+    if vfxConn then pcall(function() vfxConn:Disconnect() end) end
+end)
